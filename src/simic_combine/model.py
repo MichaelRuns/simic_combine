@@ -330,6 +330,239 @@ class MixedAllometricModel:
         })
 
 
+def fit_loglinear_model(
+    weights: np.ndarray | pd.Series,
+    daily_doses: np.ndarray | pd.Series,
+) -> "CorrectedAllometricModel":
+    """
+    Fit log-linear model: log(dose) = log(a) + b*log(weight) via OLS.
+    More appropriate for multiplicative errors than nonlinear curve_fit.
+
+    Returns CorrectedAllometricModel with proper p-values and CIs on log scale.
+    """
+    import statsmodels.api as sm
+
+    weights = np.asarray(weights)
+    daily_doses = np.asarray(daily_doses)
+    valid = np.isfinite(weights) & np.isfinite(daily_doses) & (weights > 0) & (daily_doses > 0)
+    weights = weights[valid]
+    daily_doses = daily_doses[valid]
+
+    log_w = np.log(weights)
+    log_d = np.log(daily_doses)
+
+    X = sm.add_constant(log_w)
+    ols = sm.OLS(log_d, X).fit()
+
+    log_a = ols.params[0]
+    b = ols.params[1]
+    log_a_se = ols.bse[0]
+    b_se = ols.bse[1]
+
+    a = float(np.exp(log_a))
+    a_se = float(a * log_a_se)
+
+    # R² on log scale and also on original scale for comparison
+    r_squared_log = float(ols.rsquared)
+    # Original scale R² for compatibility
+    pred_orig = a * np.power(weights, b)
+    ss_res = np.sum((daily_doses - pred_orig) ** 2)
+    ss_tot = np.sum((daily_doses - np.mean(daily_doses)) ** 2)
+    r_squared_orig = 1 - ss_res / ss_tot if ss_tot > 0 else 0.0
+
+    # covariance matrix on log scale, transform to original for CI compatibility via delta
+    # For AllometricModel compatibility, we need covariance in (a,b) original scale approx
+    # Use delta method: cov(log_a, b) -> cov(a,b)
+    # But we will keep log-scale cov for corrected model
+    fe_cov = np.array(ols.cov_params())
+
+    return CorrectedAllometricModel(
+        a=a,
+        b=b,
+        a_se=a_se,
+        b_se=b_se,
+        log_a=log_a,
+        log_a_se=log_a_se,
+        r_squared=r_squared_orig,
+        r_squared_log=r_squared_log,
+        n_observations=len(weights),
+        log_p_value=float(ols.pvalues[1]),
+        log_conf_int=np.array(ols.conf_int()).tolist(),
+        covariance=np.array([
+            [a_se**2, 0],
+            [0, b_se**2]
+        ]),
+        _fe_cov=fe_cov,
+        ols_result=ols,
+    )
+
+
+@dataclass
+class CorrectedAllometricModel:
+    """Corrected allometric model fitted via log-linear OLS to avoid pseudoreplication.
+
+    Dose = a * Weight^b fitted on log scale: log(Dose) = log(a) + b*log(Weight)
+    Using one observation per animal (first controlled) to ensure independence.
+    """
+
+    a: float
+    b: float
+    a_se: float
+    b_se: float
+    log_a: float
+    log_a_se: float
+    r_squared: float
+    r_squared_log: float
+    n_observations: int
+    log_p_value: float
+    log_conf_int: list
+    covariance: np.ndarray
+    _fe_cov: np.ndarray = field(default_factory=lambda: np.array([]))
+    ols_result: object | None = field(default=None)
+
+    def predict(self, weight: float | np.ndarray) -> float | np.ndarray:
+        return self.a * np.power(weight, self.b)
+
+    def predict_per_kg(self, weight: float | np.ndarray) -> float | np.ndarray:
+        return self.a * np.power(weight, self.b - 1)
+
+    def predict_with_ci(
+        self, weight: float | np.ndarray, confidence: float = 0.95
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        weight = np.atleast_1d(weight)
+        log_w = np.log(weight)
+
+        log_pred = self.log_a + self.b * log_w
+
+        # variance on log scale
+        alpha = 1 - confidence
+        z_val = stats.norm.ppf(1 - alpha / 2)
+
+        pred = np.exp(log_pred)
+        lower = np.zeros_like(weight, dtype=float)
+        upper = np.zeros_like(weight, dtype=float)
+
+        if self._fe_cov.size > 0 and self._fe_cov.shape[0] >= 2:
+            for i, lw in enumerate(log_w):
+                grad = np.array([1.0, lw])
+                var_log = grad @ self._fe_cov @ grad
+                se_log = np.sqrt(max(var_log, 0))
+                lower[i] = np.exp(log_pred[i] - z_val * se_log)
+                upper[i] = np.exp(log_pred[i] + z_val * se_log)
+        else:
+            se_log = self.log_a_se
+            lower = np.exp(log_pred - z_val * se_log)
+            upper = np.exp(log_pred + z_val * se_log)
+
+        return pred, lower, upper
+
+    def formula_string(self) -> str:
+        return f"Dose (mcg/day) = {self.a:.1f} × Weight(kg)^{self.b:.2f}"
+
+    def formula_per_kg_string(self) -> str:
+        return f"Dose (mcg/kg) = {self.a:.1f} × Weight(kg)^{self.b - 1:.2f}"
+
+    def dose_table(self, weights: list[float] | None = None) -> pd.DataFrame:
+        if weights is None:
+            weights = [1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0]
+        doses = self.predict(np.array(weights))
+        dose_per_kg = self.predict_per_kg(np.array(weights))
+        return pd.DataFrame({
+            "Weight (kg)": weights,
+            "Daily Dose (mcg)": np.round(doses, 0).astype(int),
+            "Dose per kg (mcg/kg)": np.round(dose_per_kg, 0).astype(int),
+        })
+
+
+def fit_first_controlled_model(df: pd.DataFrame) -> CorrectedAllometricModel:
+    """
+    Fit corrected model using first controlled observation per animal.
+
+    This addresses pseudoreplication by using one independent observation per animal.
+
+    Args:
+        df: DataFrame from get_mixed_model_data or treatment that has been normalized,
+            containing Weight, daily_dose_mcg, is_controlled etc. Should be filtered to controlled.
+
+    Returns:
+        CorrectedAllometricModel
+    """
+    # df expected to have daily_dose_mcg and Weight
+    return fit_loglinear_model(df["Weight"], df["daily_dose_mcg"])
+
+
+def fit_mixed_model_controlled_only(df: pd.DataFrame) -> MixedAllometricModel:
+    """
+    Fit mixed model using only controlled observations with random intercepts.
+
+    Model: log(dose) = log(a) + b*log(weight) + (1|Animal_ID)
+    This correctly models repeated controlled measures within animal without post-treatment bias.
+
+    Args:
+        df: DataFrame from get_mixed_model_data filtered to is_controlled==1
+
+    Returns:
+        MixedAllometricModel without control_effect (set to 0).
+    """
+    import statsmodels.formula.api as smf
+
+    model = smf.mixedlm(
+        "log_dose ~ log_weight",
+        data=df,
+        groups=df["Animal_ID"],
+    )
+    result = model.fit(reml=True)
+
+    log_a = result.fe_params["Intercept"]
+    b = result.fe_params["log_weight"]
+    log_a_se = result.bse_fe["Intercept"]
+    b_se = result.bse_fe["log_weight"]
+
+    a = np.exp(log_a)
+    a_se = a * log_a_se
+    a_controlled = a  # no control effect
+
+    random_intercept_var = float(result.cov_re.iloc[0, 0])
+    random_intercept_sd = np.sqrt(random_intercept_var)
+    residual_sd = np.sqrt(result.scale)
+    icc = random_intercept_var / (random_intercept_var + result.scale) if (random_intercept_var + result.scale) > 0 else 0.0
+
+    animal_re = {str(k): float(v.iloc[0]) for k, v in result.random_effects.items()}
+    fe_cov_raw = result.cov_params()
+    # fe_cov is 2x2 for intercept and log_weight
+    fe_cov = np.zeros((3, 3))
+    # Map to 3x3 for compatibility: [log_a, b, control_effect]
+    fe_cov[:2, :2] = np.array(fe_cov_raw.iloc[:2, :2])
+
+    predicted_fixed = result.fe_params["Intercept"] + result.fe_params["log_weight"] * df["log_weight"]
+    ss_fixed = np.var(predicted_fixed)
+    ss_total = np.var(df["log_dose"])
+    r_squared_marginal = float(ss_fixed / ss_total) if ss_total > 0 else 0.0
+
+    return MixedAllometricModel(
+        a=a,
+        b=b,
+        a_se=a_se,
+        b_se=b_se,
+        control_effect=0.0,
+        control_effect_se=0.0,
+        a_controlled=a_controlled,
+        n_animals=df["Animal_ID"].nunique(),
+        random_intercept_sd=random_intercept_sd,
+        residual_sd=residual_sd,
+        icc=icc,
+        animal_random_effects=animal_re,
+        n_observations=len(df),
+        log_likelihood=float(result.llf),
+        aic=float(result.aic) if not np.isnan(result.aic) else 0.0,
+        bic=float(result.bic) if not np.isnan(result.bic) else 0.0,
+        r_squared_marginal=r_squared_marginal,
+        log_a=log_a,
+        log_a_se=log_a_se,
+        _fe_cov=fe_cov,
+    )
+
+
 def fit_mixed_model(df: pd.DataFrame) -> MixedAllometricModel:
     """
     Fit a linear mixed-effects model on log-transformed dose-weight data.

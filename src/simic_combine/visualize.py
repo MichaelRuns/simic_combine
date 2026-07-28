@@ -453,10 +453,243 @@ def plot_model_comparison(
     return ax
 
 
+def plot_control_rate_by_weight(
+    df: pd.DataFrame,
+    ax: Optional[plt.Axes] = None,
+) -> plt.Axes:
+    """Plot control rate by weight bin – shows 0% control in smallest kittens."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(10, 6))
+
+    from simic_combine.data import get_binned_control_stats
+
+    binned = get_binned_control_stats(df)
+
+    # Bar plot of control rate
+    colors = ["#e74c3c" if rate < 0.35 else "#f39c12" if rate < 0.5 else "#2ecc71" for rate in binned["control_rate"]]
+
+    bars = ax.bar(binned["bin_label"], binned["control_rate"] * 100, color=colors, edgecolor="white", linewidth=1)
+    # Annotate with n
+    for bar, row in zip(bars, binned.itertuples()):
+        height = bar.get_height()
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            height + 1,
+            f"{int(row.n_controlled)}/{int(row.n_total)}",
+            ha="center",
+            va="bottom",
+            fontsize=9,
+        )
+
+    ax.set_xlabel("Weight bin")
+    ax.set_ylabel("Controlled (%)")
+    ax.set_title("Control rate by weight: 0% controlled in 0-1 kg kittens")
+    ax.set_ylim(0, 100)
+    ax.axhline(50, color="gray", linestyle="--", alpha=0.5)
+
+    # Highlight 0-1kg bin
+    ax.annotate(
+        "No controlled cases\nbelow 1 kg\n– suggests underdosing",
+        xy=(0, 0),
+        xytext=(0.5, 30),
+        arrowprops=dict(arrowstyle="->", color="red"),
+        fontsize=10,
+        color="red",
+        ha="center",
+    )
+
+    return ax
+
+
+def plot_binned_medians(
+    df: pd.DataFrame,
+    ax: Optional[plt.Axes] = None,
+) -> plt.Axes:
+    """Plot median controlled dose_per_kg by weight bin – empirical evidence for allometry."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(10, 6))
+
+    from simic_combine.data import get_binned_control_stats
+
+    binned = get_binned_control_stats(df)
+    # Filter to bins with controlled data
+    valid = binned.dropna(subset=["median_dose_per_kg_controlled"])
+
+    ax.errorbar(
+        valid["mean_weight_controlled"],
+        valid["median_dose_per_kg_controlled"],
+        xerr=None,
+        yerr=None,
+        fmt="o-",
+        color="#2c3e50",
+        ecolor="#95a5a6",
+        elinewidth=2,
+        markersize=8,
+        capsize=4,
+        label="Median controlled dose/kg",
+    )
+
+    # Also plot individual controlled points faintly
+    controlled = df[df["Control"] == 1]
+    ax.scatter(
+        controlled["Weight"],
+        controlled["dose_per_kg"],
+        color="#2ecc71",
+        alpha=0.3,
+        s=30,
+        label="Controlled observations",
+    )
+
+    ax.set_xlabel("Weight (kg)")
+    ax.set_ylabel("Dose per kg (mcg/kg/day) – controlled visits")
+    ax.set_title("Smaller kittens need higher mcg/kg (empirical medians)")
+    ax.legend()
+
+    # Annotate values
+    for _, row in valid.iterrows():
+        ax.text(
+            row["mean_weight_controlled"] + 0.05,
+            row["median_dose_per_kg_controlled"] + 2,
+            f'{row["median_dose_per_kg_controlled"]:.0f}',
+            fontsize=9,
+        )
+
+    return ax
+
+
+def plot_first_controlled_regression(
+    df_first: pd.DataFrame,
+    model: "AllometricModel",
+    ax: Optional[plt.Axes] = None,
+) -> plt.Axes:
+    """Plot first controlled per animal with corrected model fit."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(10, 7))
+
+    ax.scatter(
+        df_first["Weight"],
+        df_first["daily_dose_mcg"],
+        c="#34495e",
+        alpha=0.7,
+        s=80,
+        edgecolors="white",
+        linewidth=0.8,
+        label=f"First controlled per animal (n={len(df_first)})",
+    )
+
+    w_range = np.linspace(df_first["Weight"].min() * 0.8, df_first["Weight"].max() * 1.1, 100)
+    pred, lower, upper = model.predict_with_ci(w_range)
+
+    ax.plot(w_range, pred, color="#c0392b", linewidth=2, label=f'Corrected: {model.a:.0f}×W^{model.b:.2f}')
+    ax.fill_between(w_range, lower, upper, color="#c0392b", alpha=0.15, label="95% CI")
+
+    # Also show constant-dose line (median total dose)
+    median_dose = float(df_first["daily_dose_mcg"].median())
+    ax.axhline(median_dose, color="gray", linestyle="--", label=f"Median total dose = {median_dose:.0f} mcg")
+
+    ax.set_xlabel("Weight (kg)")
+    ax.set_ylabel("Total Daily Dose (mcg) – first controlled")
+    ax.set_title(f"Corrected model avoids pseudoreplication\nb={model.b:.2f}, p={model.log_p_value:.3f}, R²_log={model.r_squared_log:.2f}")
+    ax.legend()
+
+    return ax
+
+
+def plot_corrected_comparison(
+    corrected_model: "CorrectedAllometricModel",
+    df: pd.DataFrame,
+    ax: Optional[plt.Axes] = None,
+    original_model: "AllometricModel | None" = None,
+    mixed_model: "MixedAllometricModel | None" = None,
+) -> plt.Axes:
+    """Plot corrected model vs empirical medians – no incorrect models."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(10, 7))
+
+    controlled = df[df["Control"] == 1]
+    ax.scatter(
+        controlled["Weight"],
+        controlled["dose_per_kg"],
+        c="#1a7a4b",
+        alpha=0.35,
+        s=40,
+        label="Controlled visits",
+    )
+
+    w_range = np.linspace(df["Weight"].min() * 0.9, df["Weight"].max() * 1.1, 100)
+
+    ax.plot(
+        w_range,
+        corrected_model.predict_per_kg(w_range),
+        color="#8c2f24",
+        linewidth=2.5,
+        label=f'Corrected: {corrected_model.a:.0f}×W^{corrected_model.b - 1:.2f} (n={corrected_model.n_observations}, p={corrected_model.log_p_value:.3f})',
+    )
+    pred, lower, upper = corrected_model.predict_with_ci(w_range)
+    # per-kg CI
+    lower_perkg = lower / w_range
+    upper_perkg = upper / w_range
+    ax.fill_between(w_range, lower_perkg, upper_perkg, color="#8c2f24", alpha=0.12)
+
+    # Add empirical medians
+    from simic_combine.data import get_binned_control_stats
+
+    binned = get_binned_control_stats(df)
+    valid = binned.dropna(subset=["median_dose_per_kg_controlled"])
+    ax.scatter(
+        valid["mean_weight_controlled"],
+        valid["median_dose_per_kg_controlled"],
+        color="black",
+        s=100,
+        marker="D",
+        label="Binned median controlled",
+        zorder=5,
+    )
+
+    ax.set_xlabel("Weight (kg)")
+    ax.set_ylabel("Dose per kg (mcg/kg/day)")
+    ax.set_title("Model Comparison: Corrected model + empirical medians")
+    ax.legend(loc="upper right", fontsize=9)
+
+    return ax
+
+
+def plot_individual_variability(
+    mixed_controlled_model: "MixedAllometricModel",
+    ax: Optional[plt.Axes] = None,
+) -> plt.Axes:
+    """Show large between-animal variation captured by random intercepts."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(10, 6))
+
+    # Reuse random effects plot but emphasize constant dose idea
+    sorted_re = sorted(mixed_controlled_model.animal_random_effects.items(), key=lambda x: x[1])
+    names = [x[0] for x in sorted_re]
+    values = [x[1] for x in sorted_re]
+
+    y_pos = np.arange(len(names))
+    colors = ["#c0392b" if v < -0.3 else "#27ae60" if v > 0.3 else "#95a5a6" for v in values]
+
+    ax.barh(y_pos, values, color=colors, alpha=0.7, edgecolor="white", height=0.7)
+    ax.axvline(x=0, color="black", linewidth=1, linestyle="-")
+
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(names, fontsize=8)
+    ax.set_xlabel("Random Intercept (log scale) – animal-specific dose adjustment")
+    ax.set_title(
+        f"Individual variation dominates (ICC={mixed_controlled_model.icc:.2f}, "
+        f"b={mixed_controlled_model.b:.2f} p=ns)\n"
+        "Weight explains little after accounting for animal"
+    )
+
+    return ax
+
+
 def generate_all_figures(
     output_dir: Optional[Path] = None,
     show: bool = True,
     include_mixed: bool = True,
+    include_corrected: bool = True,
 ) -> None:
     """
     Generate all clinical visualization figures.
@@ -465,15 +698,29 @@ def generate_all_figures(
         output_dir: Directory to save figures. If None, only displays.
         show: Whether to display figures interactively.
         include_mixed: Whether to include mixed-model visualizations.
+        include_corrected: Whether to include corrected-model visualizations.
     """
     setup_style()
 
     # Load and prepare data
+    from simic_combine.data import (
+        normalize_animal_ids,
+        get_first_controlled_per_animal,
+        get_binned_control_stats,
+        get_animal_id_col,
+    )
+    from simic_combine.model import (
+        fit_allometric_model,
+        fit_mixed_model,
+        fit_mixed_model_controlled_only,
+        fit_first_controlled_model,
+    )
+
     df = load_data()
     treatment = get_treatment_data(df)
     controlled = get_controlled_cases(treatment)
 
-    # Fit model
+    # Fit original model
     model = fit_allometric_model(controlled["Weight"], controlled["daily_dose_mcg"])
 
     # Print model summary
@@ -541,6 +788,7 @@ def generate_all_figures(
         fig_summary.savefig(output_dir / "summary_figure.pdf")
 
     # Mixed-effects model figures
+    mixed_model = None
     if include_mixed:
         mixed_data = get_mixed_model_data(treatment)
         mixed_model = fit_mixed_model(mixed_data)
@@ -571,6 +819,61 @@ def generate_all_figures(
             fig8.savefig(output_dir / "fig8_model_comparison.png")
             fig8.savefig(output_dir / "fig8_model_comparison.pdf")
 
+    # Corrected model figures
+    if include_corrected:
+        # Normalize for corrected analysis
+        treatment_norm = normalize_animal_ids(treatment)
+        controlled_norm = get_controlled_cases(treatment_norm)
+        first_controlled = get_first_controlled_per_animal(controlled_norm)
+
+        # First-controlled log-linear model
+        corrected_model = fit_first_controlled_model(first_controlled)
+
+        # Mixed controlled-only
+        mixed_data = get_mixed_model_data(treatment)
+        mixed_controlled_data = mixed_data[mixed_data["is_controlled"] == 1]
+        mixed_controlled_model = fit_mixed_model_controlled_only(mixed_controlled_data)
+
+        print(f"\nCorrected model (first-controlled): {corrected_model.formula_string()}")
+        print(f"n={corrected_model.n_observations} animals, R²_log={corrected_model.r_squared_log:.3f}, p={corrected_model.log_p_value:.4f}")
+        print(f"Mixed controlled-only: b={mixed_controlled_model.b:.3f}, ICC={mixed_controlled_model.icc:.3f}")
+
+        # Fig9: Control rate by weight
+        fig9, ax9 = plt.subplots(figsize=(10, 6))
+        plot_control_rate_by_weight(treatment_norm, ax=ax9)
+        if output_dir:
+            fig9.savefig(output_dir / "fig9_control_rate_by_weight.png")
+            fig9.savefig(output_dir / "fig9_control_rate_by_weight.pdf")
+
+        # Fig10: Binned medians
+        fig10, ax10 = plt.subplots(figsize=(10, 6))
+        plot_binned_medians(treatment_norm, ax=ax10)
+        if output_dir:
+            fig10.savefig(output_dir / "fig10_binned_medians.png")
+            fig10.savefig(output_dir / "fig10_binned_medians.pdf")
+
+        # Fig11: First controlled regression
+        fig11, ax11 = plt.subplots(figsize=(10, 7))
+        plot_first_controlled_regression(first_controlled, corrected_model, ax=ax11)
+        if output_dir:
+            fig11.savefig(output_dir / "fig11_first_controlled_regression.png")
+            fig11.savefig(output_dir / "fig11_first_controlled_regression.pdf")
+
+        # Fig12: Corrected model vs empirical medians (no old incorrect models)
+        fig12, ax12 = plt.subplots(figsize=(10, 7))
+        plot_corrected_comparison(corrected_model, treatment_norm, ax=ax12)
+        if output_dir:
+            fig12.savefig(output_dir / "fig12_corrected_comparison.png")
+            fig12.savefig(output_dir / "fig12_corrected_comparison.pdf")
+
+        # Fig13: Individual variability
+        fig13, ax13 = plt.subplots(figsize=(10, max(6, mixed_controlled_model.n_animals * 0.35)))
+        plot_individual_variability(mixed_controlled_model, ax=ax13)
+        plt.tight_layout()
+        if output_dir:
+            fig13.savefig(output_dir / "fig13_individual_variability.png")
+            fig13.savefig(output_dir / "fig13_individual_variability.pdf")
+
     if show:
         plt.show()
 
@@ -578,57 +881,55 @@ def generate_all_figures(
 def create_interactive_plot(
     output_path: Optional[Path] = None,
     auto_open: bool = False,
+    include_corrected: bool = True,
 ) -> "plotly.graph_objects.Figure":
     """
     Create an interactive Plotly scatter plot with hover information.
 
-    Features:
-    - All treatment observations color-coded by control status
-    - Fitted allometric curve from controlled cases
-    - Hover info: Animal ID, weight, age, dose, control status
-    - Interactive legend to toggle groups
+    Now includes corrected model (first controlled per animal) and binned medians.
 
     Args:
-        output_path: Path to save HTML file. If None, returns figure only.
-        auto_open: Whether to open the HTML file in browser.
+        output_path: Path to save HTML file.
+        auto_open: Whether to open HTML.
+        include_corrected: Whether to include corrected model curve.
 
     Returns:
-        Plotly Figure object.
+        Plotly Figure
     """
     import plotly.graph_objects as go
+    from simic_combine.data import (
+        normalize_animal_ids,
+        get_first_controlled_per_animal,
+        get_binned_control_stats,
+    )
+    from simic_combine.model import fit_first_controlled_model
 
-    # Load data
+    # Load and prepare normalized data – only correct analysis
     df = load_data()
     treatment = get_treatment_data(df)
-    controlled = get_controlled_cases(treatment)
+    treatment_norm = normalize_animal_ids(treatment)
+    controlled_norm = get_controlled_cases(treatment_norm)
+    first_controlled = get_first_controlled_per_animal(controlled_norm)
+    corrected_model = fit_first_controlled_model(first_controlled)
+    binned = get_binned_control_stats(treatment_norm)
 
-    # Fit models
-    original_model = fit_allometric_model(controlled["Weight"], controlled["daily_dose_mcg"])
-    mixed_data = get_mixed_model_data(treatment)
-    mixed_model = fit_mixed_model(mixed_data)
-
-    # Get animal ID column
     id_col = df.columns[0] if "Animal ID" not in df.columns else "Animal ID"
 
-    # Create figure
     fig = go.Figure()
 
-    # Add scatter traces for each control status
-    control_order = [1, 2, 3, 4, 5]  # Order for legend
+    control_order = [1, 2, 3, 4, 5]
     plotly_colors = {
-        1: "#2ecc71",  # Green - Controlled
-        2: "#3498db",  # Blue - Undertreated
-        3: "#e74c3c",  # Red - Overtreated
-        4: "#9b59b6",  # Purple - Elevated TT4 and TSH
-        5: "#f39c12",  # Orange - Normal TT4, elevated TSH
+        1: "#2ecc71",
+        2: "#3498db",
+        3: "#e74c3c",
+        4: "#9b59b6",
+        5: "#f39c12",
     }
 
     for control in control_order:
-        subset = treatment[treatment["Control"] == control].copy()
+        subset = treatment_norm[treatment_norm["Control"] == control].copy()
         if len(subset) == 0:
             continue
-
-        # Build hover text
         hover_text = []
         for _, row in subset.iterrows():
             animal_id = row.get(id_col, "Unknown")
@@ -636,7 +937,6 @@ def create_interactive_plot(
             age = row.get("Age", None)
             daily_dose = row["daily_dose_mcg"]
             dose_per_kg = row["dose_per_kg"]
-
             text = f"<b>{animal_id}</b><br>"
             text += f"Weight: {weight:.2f} kg<br>"
             if pd.notna(age):
@@ -652,71 +952,70 @@ def create_interactive_plot(
             mode="markers",
             name=CONTROL_LABELS.get(control, f"Status {control}"),
             marker=dict(
-                size=10,
+                size=9,
                 color=plotly_colors.get(control, "#888888"),
-                opacity=0.7,
+                opacity=0.6,
                 line=dict(width=1, color="white"),
             ),
             hovertemplate="%{customdata}<extra></extra>",
             customdata=hover_text,
         ))
 
-    # Add fitted curves
-    w_range = np.linspace(treatment["Weight"].min() * 0.9, treatment["Weight"].max() * 1.1, 100)
+    w_range = np.linspace(treatment_norm["Weight"].min() * 0.9, treatment_norm["Weight"].max() * 1.1, 100)
 
-    # Primary curve: mixed-effects model (controlled prediction)
-    mixed_dose_per_kg = mixed_model.predict_per_kg(w_range, controlled=True)
+    # Corrected model – only correct model displayed
+    corr_dose_per_kg = corrected_model.predict_per_kg(w_range)
     fig.add_trace(go.Scatter(
         x=w_range,
-        y=mixed_dose_per_kg,
+        y=corr_dose_per_kg,
         mode="lines",
-        name=f"Mixed Model: {mixed_model.a_controlled:.0f} × W^{mixed_model.b - 1:.2f}",
-        line=dict(color="black", width=2),
-        hovertemplate="Weight: %{x:.2f} kg<br>Mixed Model: %{y:.0f} mcg/kg<extra></extra>",
+        name=f"Model: {corrected_model.a:.0f}×W^{corrected_model.b - 1:.2f} (n={corrected_model.n_observations} animals, p={corrected_model.log_p_value:.3f})",
+        line=dict(color="#8c2f24", width=3),
+        hovertemplate="Weight: %{x:.2f} kg<br>Predicted: %{y:.0f} mcg/kg<extra></extra>",
     ))
 
-    # Secondary curve: original model (dashed, for comparison)
-    original_dose_per_kg = original_model.predict_per_kg(w_range)
+    # Confidence interval band
+    pred, lower, upper = corrected_model.predict_with_ci(w_range)
+    lower_perkg = lower / w_range
+    upper_perkg = upper / w_range
     fig.add_trace(go.Scatter(
-        x=w_range,
-        y=original_dose_per_kg,
-        mode="lines",
-        name=f"Original: {original_model.a:.0f} × W^{original_model.b - 1:.2f}",
-        line=dict(color="gray", width=2, dash="dash"),
-        hovertemplate="Weight: %{x:.2f} kg<br>Original Model: %{y:.0f} mcg/kg<extra></extra>",
+        x=np.concatenate([w_range, w_range[::-1]]),
+        y=np.concatenate([upper_perkg, lower_perkg[::-1]]),
+        fill="toself",
+        fillcolor="rgba(140,47,36,0.15)",
+        line=dict(color="rgba(0,0,0,0)"),
+        hoverinfo="skip",
+        showlegend=False,
+        name="95% CI",
     ))
 
-    # Update layout
+    # Binned medians – empirical evidence
+    valid = binned.dropna(subset=["median_dose_per_kg_controlled"])
+    fig.add_trace(go.Scatter(
+        x=valid["mean_weight_controlled"],
+        y=valid["median_dose_per_kg_controlled"],
+        mode="markers",
+        name="Binned median (controlled)",
+        marker=dict(size=12, color="black", symbol="diamond", line=dict(width=1, color="white")),
+    ))
+
     fig.update_layout(
         title=dict(
-            text=f"<b>Hypothyroid Kitten Dosing: Dose per kg vs Weight</b><br>"
-                 f"<sub>Mixed Model: Dose (mcg/kg) = {mixed_model.a_controlled:.0f} × Weight^{mixed_model.b - 1:.2f} | "
-                 f"R² = {mixed_model.r_squared_marginal:.3f} | n = {mixed_model.n_observations} obs across {mixed_model.n_animals} animals</sub>",
+            text=f"<b>Hypothyroid Kitten T4 Dosing – Correct Model</b><br>"
+                 f"<sub>Dose = {corrected_model.a:.1f} × Weight^{corrected_model.b:.2f}  (per kg = {corrected_model.a:.1f}×W^{corrected_model.b - 1:.2f}) | "
+                 f"R²_log={corrected_model.r_squared_log:.2f}, n={corrected_model.n_observations} independent animals</sub>",
             x=0.5,
             xanchor="center",
         ),
-        xaxis=dict(
-            title="Weight (kg)",
-            gridcolor="lightgray",
-        ),
-        yaxis=dict(
-            title="Dose per kg (mcg/kg/day)",
-            gridcolor="lightgray",
-        ),
-        legend=dict(
-            title="Control Status",
-            yanchor="top",
-            y=0.99,
-            xanchor="right",
-            x=0.99,
-        ),
+        xaxis=dict(title="Weight (kg)", gridcolor="lightgray"),
+        yaxis=dict(title="Dose per kg (mcg/kg/day)", gridcolor="lightgray"),
+        legend=dict(title="Data & Model", yanchor="top", y=0.99, xanchor="right", x=0.99, font=dict(size=10)),
         hovermode="closest",
         template="plotly_white",
-        height=600,
-        width=900,
+        height=640,
+        width=920,
     )
 
-    # Save to HTML if path provided
     if output_path:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)

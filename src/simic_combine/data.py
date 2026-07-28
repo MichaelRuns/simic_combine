@@ -165,6 +165,101 @@ def get_mixed_model_data(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def get_animal_id_col(df: pd.DataFrame) -> str:
+    """Return the column name that holds animal IDs (handles Unnamed: 0)."""
+    if "Animal ID" in df.columns:
+        return "Animal ID"
+    if "Animal_ID" in df.columns:
+        return "Animal_ID"
+    # First column is animal ID in raw CSV (header is empty)
+    return df.columns[0]
+
+
+def get_first_controlled_per_animal(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Get the first controlled observation per animal (chronological).
+
+    This avoids pseudoreplication: each animal contributes one data point
+    representing the dose that first achieved biochemical control.
+
+    Args:
+        df: Treatment dataframe, ideally already normalized and filtered to controlled.
+
+    Returns:
+        DataFrame with one row per animal (first controlled by Age).
+    """
+    id_col = get_animal_id_col(df)
+    # Ensure sorted by age if available, else by index
+    if "Age" in df.columns and df["Age"].notna().any():
+        sorted_df = df.sort_values(["Age"])
+    else:
+        sorted_df = df
+    # Group and take first
+    first = sorted_df.groupby(id_col, as_index=False).first()
+    # But groupby first may not preserve all columns correctly if using as_index=False with first?
+    # Safer: use idx
+    # Let's use explicit idxmin approach when Age present
+    if "Age" in df.columns:
+        idx = df.groupby(id_col)["Age"].idxmin()
+        first = df.loc[idx].copy()
+    else:
+        first = df.groupby(id_col).first().reset_index()
+    return first.reset_index(drop=True)
+
+
+def get_binned_control_stats(df: pd.DataFrame, bin_edges: list[float] | None = None) -> pd.DataFrame:
+    """
+    Compute control rate and median controlled dose_per_kg by weight bins.
+
+    Args:
+        df: Treatment dataframe with Weight, dose_per_kg, Control columns.
+        bin_edges: Edges for weight bins. Defaults to [0,1,2,3,4,5,7].
+
+    Returns:
+        DataFrame with columns: bin_low, bin_high, bin_label, n_total, n_controlled,
+        control_rate, median_dose_per_kg_controlled, mean_dose_per_kg_controlled,
+        median_weight_controlled.
+    """
+    if bin_edges is None:
+        bin_edges = [0, 1, 2, 3, 4, 5, 7]
+
+    rows = []
+    for low, high in zip(bin_edges[:-1], bin_edges[1:]):
+        sub = df[(df["Weight"] >= low) & (df["Weight"] < high)]
+        controlled_sub = sub[sub["Control"] == 1]
+        n_total = len(sub)
+        n_controlled = len(controlled_sub)
+        control_rate = n_controlled / n_total if n_total > 0 else 0.0
+        if n_controlled > 0:
+            median_dose = float(controlled_sub["dose_per_kg"].median())
+            mean_dose = float(controlled_sub["dose_per_kg"].mean())
+            median_weight = float(controlled_sub["Weight"].median())
+            mean_weight = float(controlled_sub["Weight"].mean())
+            median_total_dose = float(controlled_sub["daily_dose_mcg"].median())
+        else:
+            median_dose = np.nan
+            mean_dose = np.nan
+            median_weight = np.nan
+            mean_weight = np.nan
+            median_total_dose = np.nan
+
+        rows.append({
+            "bin_low": low,
+            "bin_high": high,
+            "bin_label": f"{low}-{high} kg",
+            "n_total": n_total,
+            "n_controlled": n_controlled,
+            "control_rate": control_rate,
+            "median_dose_per_kg_controlled": median_dose,
+            "mean_dose_per_kg_controlled": mean_dose,
+            "median_weight_controlled": median_weight,
+            "mean_weight_controlled": mean_weight,
+            "median_total_dose_controlled": median_total_dose,
+        })
+
+    return pd.DataFrame(rows)
+
+
 def get_summary_stats(df: pd.DataFrame) -> dict:
     """
     Compute summary statistics for the treatment data.
@@ -175,7 +270,8 @@ def get_summary_stats(df: pd.DataFrame) -> dict:
     Returns:
         Dictionary of summary statistics.
     """
-    n_kittens = df["Animal ID"].nunique() if "Animal ID" in df.columns else df.iloc[:, 0].nunique()
+    id_col = get_animal_id_col(df)
+    n_kittens = df[id_col].nunique()
     n_observations = len(df)
 
     control_counts = df["Control"].value_counts().sort_index()

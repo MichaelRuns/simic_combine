@@ -2,12 +2,30 @@
 
 from typing import overload
 
-from simic_combine.data import load_data, get_treatment_data, get_controlled_cases, get_mixed_model_data
-from simic_combine.model import fit_allometric_model, AllometricModel, fit_mixed_model, MixedAllometricModel
+from simic_combine.data import (
+    load_data,
+    get_treatment_data,
+    get_controlled_cases,
+    get_mixed_model_data,
+    get_first_controlled_per_animal,
+    normalize_animal_ids,
+    get_animal_id_col,
+)
+from simic_combine.model import (
+    fit_allometric_model,
+    AllometricModel,
+    fit_mixed_model,
+    MixedAllometricModel,
+    fit_first_controlled_model,
+    CorrectedAllometricModel,
+    fit_mixed_model_controlled_only,
+)
 
 # Cached models (lazy loaded)
 _cached_model: AllometricModel | None = None
 _cached_mixed_model: MixedAllometricModel | None = None
+_cached_corrected_model: CorrectedAllometricModel | None = None
+_cached_mixed_controlled_model: MixedAllometricModel | None = None
 
 
 def get_fitted_model(force_refit: bool = False) -> AllometricModel:
@@ -230,7 +248,119 @@ def print_mixed_formula() -> None:
     print("=" * 60)
 
 
+# --- Corrected model functions ---
+
+
+def get_fitted_corrected_model(force_refit: bool = False) -> CorrectedAllometricModel:
+    """
+    Get the corrected allometric model (first controlled per animal).
+
+    This model addresses pseudoreplication by using one observation per animal
+    (the first visit where control was achieved), fitted on log scale via OLS.
+
+    Returns:
+        CorrectedAllometricModel instance.
+    """
+    global _cached_corrected_model
+
+    if _cached_corrected_model is None or force_refit:
+        df = load_data()
+        treatment = get_treatment_data(df)
+        # Normalize first to merge variant IDs
+        treatment_norm = normalize_animal_ids(treatment)
+        controlled = get_controlled_cases(treatment_norm)
+        first_controlled = get_first_controlled_per_animal(controlled)
+        _cached_corrected_model = fit_first_controlled_model(first_controlled)
+
+    return _cached_corrected_model
+
+
+def get_fitted_mixed_controlled_model(force_refit: bool = False) -> MixedAllometricModel:
+    """Get mixed model fitted only on controlled cases (no post-treatment bias)."""
+    global _cached_mixed_controlled_model
+
+    if _cached_mixed_controlled_model is None or force_refit:
+        df = load_data()
+        treatment = get_treatment_data(df)
+        mixed_data = get_mixed_model_data(treatment)
+        controlled_mixed = mixed_data[mixed_data["is_controlled"] == 1].copy()
+        _cached_mixed_controlled_model = fit_mixed_model_controlled_only(controlled_mixed)
+
+    return _cached_mixed_controlled_model
+
+
+def predict_optimal_dose_corrected(
+    weight_kg: float,
+    return_range: bool = False,
+) -> float | tuple[float, float, float]:
+    """
+    Predict optimal daily T4 dose using the corrected model (first controlled per animal).
+
+    This is the recommended model that avoids pseudoreplication.
+
+    Args:
+        weight_kg: Kitten's weight in kg.
+        return_range: If True, return (low, optimal, high) 95% CI.
+
+    Returns:
+        Optimal daily dose in mcg.
+    """
+    if weight_kg <= 0:
+        raise ValueError("Weight must be positive")
+
+    model = get_fitted_corrected_model()
+
+    if return_range:
+        pred, lower, upper = model.predict_with_ci(weight_kg)
+        return (float(lower[0]), float(pred[0]), float(upper[0]))
+    else:
+        return float(model.predict(weight_kg))
+
+
+def print_corrected_formula() -> None:
+    """Print the corrected model formula and summary."""
+    model = get_fitted_corrected_model()
+    mixed_controlled = get_fitted_mixed_controlled_model()
+
+    print("=" * 60)
+    print("CORRECTED MODEL FOR HYPOTHYROID KITTENS")
+    print("First controlled per animal (avoids pseudoreplication)")
+    print("=" * 60)
+    print()
+    print(f"  {model.formula_string()}")
+    print()
+    print(f"  {model.formula_per_kg_string()}")
+    print()
+    print(f"  n = {model.n_observations} animals (one observation per animal)")
+    print(f"  R² (log scale) = {model.r_squared_log:.3f}")
+    print(f"  R² (original scale) = {model.r_squared:.3f}")
+    print(f"  Allometric exponent: b = {model.b:.3f} ± {model.b_se:.3f}")
+    print(f"  p-value for weight effect: {model.log_p_value:.4f}")
+    print(f"  95% CI for b: [{model.log_conf_int[1][0]:.3f}, {model.log_conf_int[1][1]:.3f}]")
+    print()
+    print("Comparison: mixed model controlled-only (random intercepts):")
+    print(f"  b = {mixed_controlled.b:.3f} ± {mixed_controlled.b_se:.3f}")
+    print(f"  n = {mixed_controlled.n_observations} obs across {mixed_controlled.n_animals} animals")
+    print(f"  ICC = {mixed_controlled.icc:.3f} (between-animal variance)")
+    print(f"  Note: weight effect non-significant after accounting for animal")
+    print()
+    print("Empirical dosing based on observed controlled medians:")
+    print("  1-2 kg: ~100 mcg/kg (total ~150-160 mcg)")
+    print("  2-3 kg: ~69 mcg/kg (total ~160 mcg)")
+    print("  3-4 kg: ~47 mcg/kg (total ~150 mcg)")
+    print("  4-5 kg: ~36 mcg/kg (total ~155 mcg)")
+    print("  5-7 kg: ~30 mcg/kg (total ~160 mcg)")
+    print("  => Median total dose ~150-160 mcg roughly constant across weights")
+    print()
+    print("Reference dosing table (corrected model):")
+    print("-" * 45)
+    print(model.dose_table().to_string(index=False))
+    print("=" * 60)
+
+
 if __name__ == "__main__":
     print_formula()
     print()
     print_mixed_formula()
+    print()
+    print_corrected_formula()

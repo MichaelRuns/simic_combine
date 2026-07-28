@@ -1,0 +1,80 @@
+[
+  {
+    "bin_low":0,
+    "bin_high":1,
+    "bin_label":"0-1 kg",
+    "n_total":18,
+    "n_controlled":0,
+    "control_rate":0.0,
+    "median_dose_per_kg_controlled":null,
+    "mean_dose_per_kg_controlled":null,
+    "median_weight_controlled":null,
+    "mean_weight_controlled":null,
+    "median_total_dose_controlled":null
+  },
+  {
+    "bin_low":1,
+    "bin_high":2,
+    "bin_label":"1-2 kg",
+    "n_total":35,
+    "n_controlled":11,
+    "control_rate":0.3142857143,
+    "median_dose_per_kg_controlled":100.4016064257,
+    "mean_dose_per_kg_controlled":92.5996409434,
+    "median_weight_controlled":1.7,
+    "mean_weight_controlled":1.6122727273,
+    "median_total_dose_controlled":150.0
+  },
+  {
+    "bin_low":2,
+    "bin_high":3,
+    "bin_label":"2-3 kg",
+    "n_total":40,
+    "n_controlled":19,
+    "control_rate":0.475,
+    "median_dose_per_kg_controlled":69.4444444444,
+    "mean_dose_per_kg_controlled":66.2515832602,
+    "median_weight_controlled":2.7,
+    "mean_weight_controlled":2.5842105263,
+    "median_total_dose_controlled":150.0
+  },
+  {
+    "bin_low":3,
+    "bin_high":4,
+    "bin_label":"3-4 kg",
+    "n_total":36,
+    "n_controlled":26,
+    "control_rate":0.7222222222,
+    "median_dose_per_kg_controlled":46.875,
+    "mean_dose_per_kg_controlled":49.0617952997,
+    "median_weight_controlled":3.7,
+    "mean_weight_controlled":3.5307692308,
+    "median_total_dose_controlled":150.0
+  },
+  {
+    "bin_low":4,
+    "bin_high":5,
+    "bin_label":"4-5 kg",
+    "n_total":61,
+    "n_controlled":28,
+    "control_rate":0.4590163934,
+    "median_dose_per_kg_controlled":35.7142857143,
+    "mean_dose_per_kg_controlled":39.3511221564,
+    "median_weight_controlled":4.4,
+    "mean_weight_controlled":4.3883928571,
+    "median_total_dose_controlled":150.0
+  },
+  {
+    "bin_low":5,
+    "bin_high":7,
+    "bin_label":"5-7 kg",
+    "n_total":39,
+    "n_controlled":13,
+    "control_rate":0.3333333333,
+    "median_dose_per_kg_controlled":30.0,
+    "mean_dose_per_kg_controlled":32.1524065944,
+    "median_weight_controlled":5.2,
+    "mean_weight_controlled":5.29,
+    "median_total_dose_controlled":150.0
+  }
+]
